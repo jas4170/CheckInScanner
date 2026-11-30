@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Event Check-in</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; padding: 12px; background: #f4f4f6; text-align: center; }
+    h2 { margin: 6px 0 10px; }
+    select { padding: 10px; font-size: 16px; max-width: 90%; }
+    #count { margin: 8px 0; font-size: 15px; color: #444; min-height: 20px; }
+    #reader { width: 100%; max-width: 420px; margin: auto; background: #000; border-radius: 8px; overflow: hidden; }
+    #result { margin: 14px auto; padding: 16px; max-width: 420px; border-radius: 8px; font-size: 18px; display: none; }
+    .ok { background: #d4f5dd; color: #14532d; }
+    .duplicate { background: #fff0c2; color: #7a4b00; }
+    .invalid { background: #ffd9d9; color: #7f1d1d; }
+    #manual { margin-top: 10px; }
+    input { padding: 10px; font-size: 16px; width: 60%; max-width: 260px; }
+    button { padding: 10px 16px; font-size: 16px; }
+  </style>
+</head>
+<body>
+  <h2>Event Check-in</h2>
+  <select id="event"><option>Loading events…</option></select>
+  <div id="count"></div>
+  <div id="reader"></div>
+  <div id="result"></div>
+  <div id="manual">
+    <input id="ticket" placeholder="Type / scan ticket ID" autocomplete="off">
+    <button onclick="submitManual()">Check in</button>
+  </div>
+  <p><button onclick="askPin()" style="font-size:13px;padding:6px 10px">Change staff PIN</button></p>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+  <script>
+    // >>> PASTE YOUR APPS SCRIPT WEB APP URL (ends in /exec) BETWEEN THE QUOTES <<<
+    const API_URL = 'https://script.google.com/macros/s/AKfycbzI6iTgFDaB14CBCBXPZyxNPNBoYg6id8iHK-DUQnDz4wZ78KzvW40VSkP9LJS83EUA/exec';
+
+    let currentEvent = '', pin = '', busy = false;
+    const sel = document.getElementById('event');
+    const box = document.getElementById('result');
+
+    function show(cls, html) { box.className = cls; box.innerHTML = html; box.style.display = 'block'; }
+    function esc(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+    function askPin() {
+      if (!currentEvent) return;
+      pin = prompt('Staff PIN for "' + currentEvent + '":') || '';
+      try { localStorage.setItem('pin:' + currentEvent, pin); } catch (e) {}
+    }
+
+    function selectEvent(name) {
+      currentEvent = name;
+      document.getElementById('count').textContent = '';
+      box.style.display = 'none';
+      try { localStorage.setItem('event', name); } catch (e) {}
+      try { pin = localStorage.getItem('pin:' + name) || ''; } catch (e) { pin = ''; }
+      if (!pin) askPin();
+    }
+
+    sel.addEventListener('change', function () { selectEvent(sel.value); });
+
+    // Load the list of events from the sheet
+    fetch(API_URL + '?action=events')
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        const list = data.events || [];
+        if (!list.length) { sel.innerHTML = '<option>No events found</option>'; return; }
+        sel.innerHTML = '';
+        list.forEach(function (ev) {
+          const o = document.createElement('option');
+          o.value = ev.name; o.textContent = ev.name + (ev.date ? ' — ' + ev.date : '');
+          sel.appendChild(o);
+        });
+        let saved = '';
+        try { saved = localStorage.getItem('event') || ''; } catch (e) {}
+        if (saved && list.some(function (x) { return x.name === saved; })) sel.value = saved;
+        selectEvent(sel.value);
+      })
+      .catch(function () {
+        sel.innerHTML = '<option>Could not load events</option>';
+        show('invalid', '❌ Could not reach the API. Check API_URL, internet, and that access is set to Anyone.');
+      });
+
+    function process(id) {
+      if (busy || !currentEvent) return;
+      busy = true;
+      const url = API_URL + '?action=checkin&event=' + encodeURIComponent(currentEvent) +
+                  '&id=' + encodeURIComponent(id) + '&pin=' + encodeURIComponent(pin);
+      fetch(url)
+        .then(function (res) { return res.json(); })
+        .then(function (r) {
+          if (r.result === 'ok') show('ok', '✅ <b>Checked in</b><br>' + esc(r.name) + '<br>' + esc(r.org));
+          else if (r.result === 'duplicate') show('duplicate', '⚠️ <b>Already checked in</b><br>' + esc(r.name) + '<br>at ' + esc(r.at));
+          else if (r.result === 'wrong_event') show('invalid', '🚫 <b>Wrong event</b><br>' + esc(r.name) + '<br>' + esc(r.message));
+          else if (r.result === 'unauthorized') { show('invalid', '🔒 Wrong staff PIN'); try { localStorage.removeItem('pin:' + currentEvent); } catch (e) {} askPin(); }
+          else show('invalid', '❌ <b>Invalid ticket</b><br>' + esc(r.message));
+          if (r.total !== undefined) document.getElementById('count').textContent = '👥 ' + r.in + ' / ' + r.total + ' checked in';
+          setTimeout(function () { busy = false; }, 2500);
+        })
+        .catch(function () {
+          show('invalid', '❌ Network/API error. Check internet and the API_URL.');
+          busy = false;
+        });
+    }
+
+    function submitManual() {
+      const el = document.getElementById('ticket');
+      if (el.value.trim()) { process(el.value); el.value = ''; }
+    }
+    document.getElementById('ticket').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') submitManual();
+    });
+
+    try {
+      const scanner = new Html5Qrcode('reader');
+      scanner.start(
+        { facingMode: 'environment' },
+        { fps: 10, qrbox: { width: 250, height: 250 } },
+        function (text) { process(text); },
+        function () {}
+      ).catch(function () {
+        show('invalid', 'Camera unavailable. Allow camera access in the browser, or use the text box below.');
+      });
+    } catch (e) {
+      show('invalid', 'Scanner failed to load. Use the text box below.');
+    }
+  </script>
+</body>
+</html>
