@@ -10,21 +10,24 @@
     select { padding: 10px; font-size: 16px; max-width: 90%; }
     #count { margin: 8px 0; font-size: 15px; color: #444; min-height: 20px; }
     #reader { width: 100%; max-width: 420px; margin: auto; background: #000; border-radius: 8px; overflow: hidden; }
-    #result { margin: 14px auto; padding: 16px; max-width: 420px; border-radius: 8px; font-size: 18px; display: none; }
+    /* Result banner pinned to the top of the screen so it is always visible */
+    #result { position: fixed; top: 0; left: 0; right: 0; z-index: 1000; padding: 18px 12px;
+              font-size: 20px; display: none; border-radius: 0 0 14px 14px; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
     .ok { background: #d4f5dd; color: #14532d; }
     .duplicate { background: #fff0c2; color: #7a4b00; }
     .invalid { background: #ffd9d9; color: #7f1d1d; }
+    .pending { background: #dbeafe; color: #1e3a8a; }
     #manual { margin-top: 10px; }
     input { padding: 10px; font-size: 16px; width: 60%; max-width: 260px; }
     button { padding: 10px 16px; font-size: 16px; }
   </style>
 </head>
 <body>
+  <div id="result"></div>
   <h2>Event Check-in</h2>
   <select id="event"><option>Loading events…</option></select>
   <div id="count"></div>
   <div id="reader"></div>
-  <div id="result"></div>
   <div id="manual">
     <input id="ticket" placeholder="Type / scan ticket ID" autocomplete="off">
     <button onclick="submitManual()">Check in</button>
@@ -34,14 +37,19 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
   <script>
     // >>> PASTE YOUR APPS SCRIPT WEB APP URL (ends in /exec) BETWEEN THE QUOTES <<<
-    const API_URL = 'https://script.google.com/macros/s/AKfycbzI6iTgFDaB14CBCBXPZyxNPNBoYg6id8iHK-DUQnDz4wZ78KzvW40VSkP9LJS83EUA/exec';
+    const API_URL = 'PASTE_YOUR_WEB_APP_URL_HERE';
 
-    let currentEvent = '', pin = '', busy = false;
+    let currentEvent = '', pin = '', busy = false, hideTimer = null;
     const sel = document.getElementById('event');
     const box = document.getElementById('result');
 
-    function show(cls, html) { box.className = cls; box.innerHTML = html; box.style.display = 'block'; }
+    function show(cls, html, autoHideMs) {
+      clearTimeout(hideTimer);
+      box.className = cls; box.innerHTML = html; box.style.display = 'block';
+      if (autoHideMs) hideTimer = setTimeout(function () { box.style.display = 'none'; }, autoHideMs);
+    }
     function esc(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+    function buzz() { try { if (navigator.vibrate) navigator.vibrate(200); } catch (e) {} }
 
     function askPin() {
       if (!currentEvent) return;
@@ -65,7 +73,7 @@
       .then(function (r) { return r.json(); })
       .then(function (data) {
         const list = data.events || [];
-        if (!list.length) { sel.innerHTML = '<option>No events found</option>'; return; }
+        if (!list.length) { sel.innerHTML = '<option>No events found</option>'; show('invalid', '❌ No events found. Check the Events tab in your sheet.'); return; }
         sel.innerHTML = '';
         list.forEach(function (ev) {
           const o = document.createElement('option');
@@ -79,27 +87,31 @@
       })
       .catch(function () {
         sel.innerHTML = '<option>Could not load events</option>';
-        show('invalid', '❌ Could not reach the API. Check API_URL, internet, and that access is set to Anyone.');
+        show('invalid', '❌ Could not load events. Check API_URL, internet, and that the deployment access is set to Anyone.');
       });
 
     function process(id) {
-      if (busy || !currentEvent) return;
+      if (busy) return;
+      if (!currentEvent) { show('invalid', '⚠️ No event selected. Wait for events to load or pick one from the list.', 4000); return; }
+      if (!pin) { askPin(); if (!pin) { show('invalid', '🔒 Staff PIN needed.', 4000); return; } }
       busy = true;
+      show('pending', '⏳ Checking <b>' + esc(id) + '</b>…');
       const url = API_URL + '?action=checkin&event=' + encodeURIComponent(currentEvent) +
                   '&id=' + encodeURIComponent(id) + '&pin=' + encodeURIComponent(pin);
       fetch(url)
         .then(function (res) { return res.json(); })
         .then(function (r) {
-          if (r.result === 'ok') show('ok', '✅ <b>Checked in</b><br>' + esc(r.name) + '<br>' + esc(r.org));
-          else if (r.result === 'duplicate') show('duplicate', '⚠️ <b>Already checked in</b><br>' + esc(r.name) + '<br>at ' + esc(r.at));
-          else if (r.result === 'wrong_event') show('invalid', '🚫 <b>Wrong event</b><br>' + esc(r.name) + '<br>' + esc(r.message));
-          else if (r.result === 'unauthorized') { show('invalid', '🔒 Wrong staff PIN'); try { localStorage.removeItem('pin:' + currentEvent); } catch (e) {} askPin(); }
-          else show('invalid', '❌ <b>Invalid ticket</b><br>' + esc(r.message));
+          buzz();
+          if (r.result === 'ok') show('ok', '✅ <b>Checked in</b><br>' + esc(r.name) + '<br>' + esc(r.org), 5000);
+          else if (r.result === 'duplicate') show('duplicate', '⚠️ <b>Already checked in</b><br>' + esc(r.name) + '<br>at ' + esc(r.at), 5000);
+          else if (r.result === 'wrong_event') show('invalid', '🚫 <b>Wrong event</b><br>' + esc(r.name) + '<br>' + esc(r.message), 5000);
+          else if (r.result === 'unauthorized') { show('invalid', '🔒 Wrong staff PIN', 4000); try { localStorage.removeItem('pin:' + currentEvent); } catch (e) {} pin = ''; askPin(); }
+          else show('invalid', '❌ <b>Invalid ticket</b><br>' + esc(r.message), 5000);
           if (r.total !== undefined) document.getElementById('count').textContent = '👥 ' + r.in + ' / ' + r.total + ' checked in';
           setTimeout(function () { busy = false; }, 2500);
         })
         .catch(function () {
-          show('invalid', '❌ Network/API error. Check internet and the API_URL.');
+          show('invalid', '❌ Network/API error. Check internet and the API_URL.', 5000);
           busy = false;
         });
     }
